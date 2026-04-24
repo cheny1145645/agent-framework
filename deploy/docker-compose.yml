@@ -1,0 +1,49 @@
+version: '3.8'
+
+services:
+  # OmniAgent 后端
+  backend:
+    build:
+      context: ../backend
+      dockerfile: Dockerfile
+    ports:
+      - "8000:8000"
+    volumes:
+      - ../backend/data:/app/data
+      - ../skills:/app/skills
+    environment:
+      - LLM_BASE_URL=http://host.docker.internal:11434
+      - LLM_MODEL=qwen2.5:7b
+    depends_on:
+      - ollama
+    restart: unless-stopped
+
+  # OmniAgent 前端
+  frontend:
+    build:
+      context: ../frontend
+      dockerfile: Dockerfile
+    ports:
+      - "5173:80"
+    depends_on:
+      - backend
+    restart: unless-stopped
+
+  # Ollama LLM（可选，如已本地运行可注释掉）
+  # ollama:
+  #   image: ollama/ollama:latest
+  #   ports:
+  #     - "11434:11434"
+  #   volumes:
+  #     - ollama_data:/root/.ollama
+  #   restart: unless-stopped
+  #   deploy:
+  #     resources:
+  #       reservations:
+  #         devices:
+  #           - driver: nvidia
+  #             count: all
+  #             capabilities: [gpu]
+
+# volumes:
+#   ollama_data:
