@@ -1,60 +1,21 @@
+"""
+/api/config  —— LLM 配置读写 + 连接测试 + Gateway 配置
+"""
 from __future__ import annotations
 
-"""
-LLM 配置 API
-GET  /config          — 获取当前配置（不暴露 Key 明文）
-POST /config           — 更新配置
-GET  /config/test      — 测试连接
-GET  /models           — 获取可用模型列表
-"""
-import json
-import httpx
-from pathlib import Path
 from typing import Optional
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter
 from pydantic import BaseModel
-from loguru import logger
+import httpx
 
 from app.config import settings
 
-router = APIRouter(prefix="/config", tags=["config"])
-
-# .env 路径
-_ENV_PATH = Path(__file__).parent.parent.parent / ".env"
+router = APIRouter(tags=["config"])
 
 
-def _mask_key(key: str) -> str:
-    """脱敏 API Key"""
-    if not key or len(key) < 8:
-        return "***"
-    return key[:6] + "***" + key[-4:]
+# ── Schemas ────────────────────────────────────────────────────────────────
 
-
-def _read_env() -> dict[str, str]:
-    if not _ENV_PATH.exists():
-        return {}
-    result = {}
-    for line in _ENV_PATH.read_text(encoding="utf-8").splitlines():
-        line = line.strip()
-        if not line or line.startswith("#"):
-            continue
-        if "=" in line:
-            k, v = line.split("=", 1)
-            result[k.strip()] = v.strip()
-    return result
-
-
-def _write_env(patch: dict[str, str]) -> None:
-    """仅更新指定 key，保留其他配置"""
-    env = _read_env()
-    env.update(patch)
-    lines = []
-    for k, v in env.items():
-        lines.append(f"{k}={v}")
-    _ENV_PATH.write_text("\n".join(lines), encoding="utf-8")
-
-
-class ConfigUpdate(BaseModel):
+class LLMConfigPayload(BaseModel):
     provider: Optional[str] = None
     base_url: Optional[str] = None
     model: Optional[str] = None
@@ -62,141 +23,123 @@ class ConfigUpdate(BaseModel):
     timeout: Optional[int] = None
 
 
-class GatewayConfigUpdate(BaseModel):
+class GatewayConfigPayload(BaseModel):
     gateway_url: Optional[str] = None
     api_base: Optional[str] = None
     gateway_token: Optional[str] = None
 
 
-# ===================== 端点 =====================
+# ── 运行时覆盖缓存（重启后恢复 .env 默认值）────────────────────────────────
+_runtime: dict = {}
 
-@router.get("")
-async def get_config():
-    """获取当前 LLM 配置（脱敏）"""
-    env = _read_env()
+
+def _get_current() -> dict:
     return {
-        # Gateway 配置
-        "gateway_url": env.get("GATEWAY_URL", "ws://localhost:8000/gateway"),
-        "api_base": env.get("API_BASE", "http://localhost:8000"),
-        "gateway_token": env.get("GATEWAY_TOKEN", ""),
-        # LLM 配置
-        "provider": settings.LLM_PROVIDER,
-        "base_url": settings.LLM_BASE_URL,
-        "model": settings.LLM_MODEL,
-        "api_key": _mask_key(settings.LLM_API_KEY),
-        "timeout": settings.LLM_TIMEOUT,
+        "provider":      _runtime.get("provider",      settings.LLM_PROVIDER),
+        "base_url":      _runtime.get("base_url",      settings.LLM_BASE_URL),
+        "model":         _runtime.get("model",         settings.LLM_MODEL),
+        "api_key":       "***" if _runtime.get("api_key", settings.LLM_API_KEY) else "",
+        "timeout":       _runtime.get("timeout",       settings.LLM_TIMEOUT),
+        "gateway_url":   _runtime.get("gateway_url",   "ws://localhost:8000/gateway"),
+        "api_base":      _runtime.get("api_base",      "http://localhost:8000"),
+        "gateway_token": _runtime.get("gateway_token", ""),
     }
 
 
-@router.post("")
-async def update_config(body: ConfigUpdate):
-    """更新 LLM 配置，写入 .env 并重载"""
-    patch = {}
-    if body.provider is not None:
-        patch["LLM_PROVIDER"] = body.provider
-    if body.base_url is not None:
-        patch["LLM_BASE_URL"] = body.base_url
-    if body.model is not None:
-        patch["LLM_MODEL"] = body.model
-    if body.api_key is not None and body.api_key != "***":
-        patch["LLM_API_KEY"] = body.api_key
-    if body.timeout is not None:
-        patch["LLM_TIMEOUT"] = str(body.timeout)
+# ── Routes ─────────────────────────────────────────────────────────────────
 
-    if patch:
-        _write_env(patch)
-
-    # 动态重载 settings（通过重新读取）
-    # 注：生产环境建议用 reload=True 或环境变量注入
-    from app.config import Settings
-    new_settings = Settings()
-
-    # 更新 AgentCore 的运行时配置
-    from app.core.agent import agent
-    agent.provider = new_settings.LLM_PROVIDER
-    agent.llm_base_url = new_settings.LLM_BASE_URL
-    agent.llm_model = new_settings.LLM_MODEL
-    agent.llm_timeout = new_settings.LLM_TIMEOUT
-
-    # 重置 LLM 客户端，下次调用时用新配置重建
-    from app.core.llm_client import reset_llm_client
-    reset_llm_client()
-
-    return {"status": "ok", "config": await get_config()}
+@router.get("/config")
+async def get_config():
+    """返回当前 LLM + Gateway 配置（api_key 脱敏）"""
+    return _get_current()
 
 
-@router.get("/test")
+@router.post("/config")
+async def update_config(payload: LLMConfigPayload):
+    """更新 LLM 配置（运行时生效，重启恢复）"""
+    if payload.provider is not None:
+        _runtime["provider"] = payload.provider
+        settings.LLM_PROVIDER = payload.provider
+    if payload.base_url is not None:
+        _runtime["base_url"] = payload.base_url
+        settings.LLM_BASE_URL = payload.base_url
+    if payload.model is not None:
+        _runtime["model"] = payload.model
+        settings.LLM_MODEL = payload.model
+    if payload.api_key is not None and "***" not in payload.api_key:
+        _runtime["api_key"] = payload.api_key
+        settings.LLM_API_KEY = payload.api_key
+    if payload.timeout is not None:
+        _runtime["timeout"] = payload.timeout
+        settings.LLM_TIMEOUT = payload.timeout
+    return {"status": "ok"}
+
+
+@router.post("/config/gateway")
+async def update_gateway(payload: GatewayConfigPayload):
+    """更新 Gateway 配置"""
+    if payload.gateway_url is not None:
+        _runtime["gateway_url"] = payload.gateway_url
+    if payload.api_base is not None:
+        _runtime["api_base"] = payload.api_base
+    if payload.gateway_token is not None:
+        _runtime["gateway_token"] = payload.gateway_token
+    return {"status": "ok"}
+
+
+@router.get("/config/test")
 async def test_connection():
-    """测试 LLM 连接（OpenAI 兼容协议）"""
-    from app.core.llm_client import get_llm_client
+    """测试当前 LLM 配置是否可连通"""
+    provider = _runtime.get("provider", settings.LLM_PROVIDER)
+    base_url = _runtime.get("base_url", settings.LLM_BASE_URL)
+    api_key  = _runtime.get("api_key",  settings.LLM_API_KEY)
+    timeout  = _runtime.get("timeout",  settings.LLM_TIMEOUT)
 
     try:
-        client = get_llm_client(
-            base_url=settings.LLM_BASE_URL,
-            model=settings.LLM_MODEL,
-            api_key=settings.LLM_API_KEY,
-            timeout=15,
-        )
-        messages = [{"role": "user", "content": "hi"}]
-        result = await client.chat(messages)
-        return {"ok": True, "message": "连接成功", "sample": result[:100]}
+        if provider == "ollama":
+            # Ollama: GET /api/tags
+            url = base_url.rstrip("/") + "/api/tags"
+            async with httpx.AsyncClient(timeout=10) as client:
+                resp = await client.get(url)
+            if resp.status_code == 200:
+                return {"ok": True, "message": f"Ollama 连接成功，URL: {url}"}
+            return {"ok": False, "message": f"Ollama 返回 {resp.status_code}"}
+        else:
+            # OpenAI-compatible: GET /models
+            url = base_url.rstrip("/") + "/models"
+            headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
+            async with httpx.AsyncClient(timeout=10) as client:
+                resp = await client.get(url, headers=headers)
+            if resp.status_code in (200, 401):
+                # 401 也说明服务可达（key 问题）
+                return {"ok": resp.status_code == 200, "message": f"HTTP {resp.status_code}"}
+            return {"ok": False, "message": f"返回 {resp.status_code}"}
     except Exception as e:
         return {"ok": False, "message": str(e)}
 
 
-@router.get("/models")
+@router.get("/config/models")
 async def list_models():
-    """获取可用模型列表（OpenAI 兼容协议）"""
-    # OpenAI 兼容 API 通常通过模型列表接口获取
+    """列出当前 provider 可用模型"""
+    provider = _runtime.get("provider", settings.LLM_PROVIDER)
+    base_url = _runtime.get("base_url", settings.LLM_BASE_URL)
+    api_key  = _runtime.get("api_key",  settings.LLM_API_KEY)
+
     try:
-        async with httpx.AsyncClient(timeout=10) as client:
-            base = settings.LLM_BASE_URL.rstrip("/")
-            resp = await client.get(
-                f"{base}/models",
-                headers={"Authorization": f"Bearer {settings.LLM_API_KEY}"},
-            )
-            if resp.status_code == 200:
-                data = resp.json()
-                models = data.get("data", []) if isinstance(data, dict) else []
-                return {
-                    "provider": "openai_compatible",
-                    "models": [{"id": m.get("id", ""), "name": m.get("id", "")} for m in models],
-                }
-    except Exception:
-        pass
-    # 降级：返回当前配置模型
-    return {
-        "provider": "openai_compatible",
-        "models": [{"id": settings.LLM_MODEL, "name": settings.LLM_MODEL}],
-    }
-
-
-# ===================== Gateway 配置端点 =====================
-
-@router.get("/gateway")
-async def get_gateway_config():
-    """获取 Gateway 配置"""
-    env = _read_env()
-    return {
-        "gateway_url": env.get("GATEWAY_URL", "ws://localhost:8000/gateway"),
-        "api_base": env.get("API_BASE", "http://localhost:8000"),
-        "gateway_token": env.get("GATEWAY_TOKEN", ""),
-    }
-
-
-@router.post("/gateway")
-async def update_gateway_config(body: GatewayConfigUpdate):
-    """更新 Gateway 配置"""
-    patch = {}
-    if body.gateway_url is not None:
-        patch["GATEWAY_URL"] = body.gateway_url
-    if body.api_base is not None:
-        patch["API_BASE"] = body.api_base
-    if body.gateway_token is not None:
-        patch["GATEWAY_TOKEN"] = body.gateway_token
-
-    if patch:
-        _write_env(patch)
-        logger.info(f"Gateway 配置已更新: {list(patch.keys())}")
-
-    return {"status": "ok"}
+        if provider == "ollama":
+            url = base_url.rstrip("/") + "/api/tags"
+            async with httpx.AsyncClient(timeout=10) as client:
+                resp = await client.get(url)
+            data = resp.json()
+            models = [{"id": m["name"], "name": m["name"]} for m in data.get("models", [])]
+            return {"provider": "ollama", "models": models}
+        else:
+            url = base_url.rstrip("/") + "/models"
+            headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
+            async with httpx.AsyncClient(timeout=10) as client:
+                resp = await client.get(url, headers=headers)
+            data = resp.json()
+            models = [{"id": m.get("id", ""), "name": m.get("id", "")} for m in data.get("data", [])]
+            return {"provider": provider, "models": models}
+    except Exception as e:
+        return {"provider": provider, "models": [], "error": str(e)}
