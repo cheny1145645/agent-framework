@@ -185,9 +185,7 @@
               :autosize="{ minRows: 1, maxRows: 6 }"
               :placeholder="store.isStreaming ? 'AI 正在生成，请稍候...' : '输入消息，/ 调出命令'"
               :disabled="store.isStreaming"
-              @keydown.enter.exact.prevent="handleSend"
-              @keydown.up.prevent="navigateCommand(-1)"
-              @keydown.down.prevent="navigateCommand(1)"
+              @keydown="handleKeydown"
               @input="handleInputChange"
             />
             <div class="input-actions">
@@ -286,6 +284,19 @@ onMounted(() => {
 
 function handleInputChange() {
   showSlashPanel.value = filteredCommands.value.length > 0
+}
+
+function handleKeydown(e: KeyboardEvent) {
+  if (e.key === 'Enter' && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey) {
+    e.preventDefault()
+    handleSend()
+  } else if (e.key === 'ArrowUp') {
+    e.preventDefault()
+    navigateCommand(-1)
+  } else if (e.key === 'ArrowDown') {
+    e.preventDefault()
+    navigateCommand(1)
+  }
 }
 
 function navigateCommand(direction: number) {
