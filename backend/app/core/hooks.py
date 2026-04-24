@@ -6,6 +6,7 @@ Hook 系统
 from __future__ import annotations
 
 import asyncio
+from abc import ABC, abstractmethod
 from typing import Callable, Any, Optional, Union
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -50,6 +51,45 @@ class Hook:
     enabled: bool = True
     priority: int = 0  # 优先级，数字越小越先执行
     description: str = ""
+
+
+class BaseHook(ABC):
+    """
+    Hook 抽象基类。
+    子类只需实现 `handle` 方法，init 传入基本属性。
+    """
+
+    def __init__(
+        self,
+        id: str,
+        name: str,
+        event: HookEvent,
+        priority: int = 0,
+        description: str = "",
+    ):
+        self.id = id
+        self.name = name
+        self.event = event
+        self.priority = priority
+        self.description = description
+        self.enabled = True
+
+    @abstractmethod
+    async def handle(self, ctx: HookContext) -> HookContext:
+        """处理 Hook 事件，子类必须实现"""
+        ...
+
+    def to_hook(self) -> Hook:
+        """将 BaseHook 实例转成 Hook dataclass（用于注册到 HookSystem）"""
+        return Hook(
+            id=self.id,
+            name=self.name,
+            event=self.event,
+            handler=self.handle,
+            enabled=self.enabled,
+            priority=self.priority,
+            description=self.description,
+        )
 
 
 class HookSystem:
