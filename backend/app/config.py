@@ -26,7 +26,13 @@ class Settings(BaseSettings):
     CONTEXT_SUMMARY_THRESHOLD: int = 15
 
     # 工具配置
-    ALLOWED_PATHS: List[str] = ["E:/agent-framework", "E:/workbuddy", "D:/gongzuo"]
+    ALLOWED_PATHS: List[str] = [
+        "E:/agent-framework",
+        "E:/workbuddy",
+        "D:/gongzuo",
+        "D:/000",
+        "D:/",
+    ]
     BLOCKED_PATHS: List[str] = ["C:/Windows", "C:/Program Files", "C:/Program Files (x86)"]
     BASH_TIMEOUT: int = 30
 

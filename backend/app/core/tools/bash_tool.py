@@ -3,12 +3,22 @@ from __future__ import annotations
 """
 Shell 命令执行工具
 Windows PowerShell / CMD，支持超时控制
+
+使用同步 subprocess.run（参考 hermes-agent 的方案）
+避免 asyncio.create_subprocess_exec 在 Windows + 特定事件循环下的 NotImplementedError
 """
 
 import asyncio
 import os
+import shutil
+import subprocess
+import concurrent.futures
+from loguru import logger
 from app.core.tools import BaseTool, ToolResult
 from app.config import settings
+
+# 复用全局线程池（避免重复创建）
+_bash_pool = concurrent.futures.ThreadPoolExecutor(max_workers=4)
 
 
 class BashTool(BaseTool):
@@ -34,7 +44,7 @@ class BashTool(BaseTool):
         "required": ["command"],
     }
 
-    # 危险命令黑名单（正则 + 命令名双重检查）
+    # 危险命令黑名单
     BLOCKED_PATTERNS = [
         (r"^\s*rm\s+-rf\s+/\s*$", "rm -rf /", "递归删除根目录"),
         (r"^\s*rmdir\s+/s\s+/q", "rmdir /s /q", "强制删除目录树"),
@@ -54,13 +64,58 @@ class BashTool(BaseTool):
     ]
 
     def _check_dangerous(self, command: str) -> tuple[bool, str]:
-        """检查命令是否危险，返回 (是否危险, 原因)"""
+        """检查命令是否危险"""
         import re
         cmd_lower = command.lower().strip()
         for pattern, label, reason in self.BLOCKED_PATTERNS:
             if re.search(pattern, cmd_lower, re.IGNORECASE):
                 return True, f"危险命令 [{label}]: {reason}"
         return False, ""
+
+    def _execute_sync(self, command: str, cwd: str, shell: str, timeout: int):
+        """
+        同步执行命令（在子线程中运行，不阻塞事件循环）
+        返回 ToolResult 或抛出异常
+        """
+        try:
+            if shell == "powershell":
+                args = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", command]
+            elif shell == "cmd":
+                args = ["cmd", "/c", command]
+            else:
+                args = ["bash", "-c", command]
+
+            logger.info(f"[bash_command] shell={shell}, cmd={command[:80]}")
+            result = subprocess.run(
+                args,
+                cwd=cwd,
+                capture_output=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=timeout,
+            )
+
+            stdout_text = result.stdout.strip()
+            stderr_text = result.stderr.strip()
+            logger.info(f"[bash_command] rc={result.returncode}, stdout_len={len(stdout_text)}, stderr_len={len(stderr_text)}")
+
+            if result.returncode == 0:
+                output = stdout_text if stdout_text else "(命令执行成功，无输出)"
+                return ToolResult(success=True, output=output)
+            else:
+                error_msg = stderr_text if stderr_text else "(命令执行失败)"
+                return ToolResult(success=False, output=stdout_text, error=error_msg)
+
+        except subprocess.TimeoutExpired:
+            logger.error(f"[bash_command] 命令执行超时（{timeout}秒）")
+            return ToolResult(success=False, output="", error=f"命令执行超时（{timeout}秒）", duration_ms=timeout * 1000)
+        except FileNotFoundError:
+            logger.error(f"[bash_command] Shell '{shell}' 未找到")
+            return ToolResult(success=False, output="", error=f"Shell '{shell}' 未找到")
+        except Exception as e:
+            import traceback
+            logger.error(f"[bash_command] 执行异常: {e}\n{traceback.format_exc()}")
+            return ToolResult(success=False, output="", error=f"执行异常: {e}")
 
     async def execute(self, command: str, cwd: str = None, timeout: int = None) -> ToolResult:
         timeout = timeout or settings.BASH_TIMEOUT
@@ -70,40 +125,20 @@ class BashTool(BaseTool):
         if is_dangerous:
             return ToolResult(success=False, output="", error=reason)
 
-        # Windows 系统调用
-        try:
-            process = await asyncio.create_subprocess_exec(
-                "powershell",
-                "-NoProfile",
-                "-ExecutionPolicy",
-                "Bypass",
-                "-Command",
-                command,
-                cwd=cwd or os.getcwd(),
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
-            )
+        # 自动检测可用 Shell
+        shell = None
+        for candidate in ["powershell", "cmd", "bash"]:
+            if shutil.which(candidate):
+                shell = candidate
+                break
+        if not shell:
+            return ToolResult(success=False, output="", error="未找到可用 Shell（powershell/cmd/bash 均不在 PATH）")
 
-            try:
-                stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=timeout)
-            except asyncio.TimeoutError:
-                process.kill()
-                await process.wait()
-                return ToolResult(
-                    success=False, output="", error=f"命令执行超时（{timeout}秒）", duration_ms=timeout * 1000
-                )
+        cwd = cwd or os.getcwd()
 
-            stdout_text = stdout.decode("utf-8", errors="replace").strip()
-            stderr_text = stderr.decode("utf-8", errors="replace").strip()
-
-            if process.returncode == 0:
-                output = stdout_text if stdout_text else "(命令执行成功，无输出)"
-                return ToolResult(success=True, output=output)
-            else:
-                output = stderr_text if stderr_text else "(命令执行失败)"
-                return ToolResult(success=False, output=stdout_text, error=output)
-
-        except FileNotFoundError:
-            return ToolResult(success=False, output="", error="PowerShell 未找到")
-        except Exception as e:
-            return ToolResult(success=False, output="", error=f"执行异常: {e}")
+        # 在线程池中执行（参考 hermes-agent，避免 asyncio subprocess 在 Windows 上的兼容性问题）
+        loop = asyncio.get_event_loop()
+        return await loop.run_in_executor(
+            _bash_pool,
+            lambda: self._execute_sync(command, cwd, shell, timeout)
+        )

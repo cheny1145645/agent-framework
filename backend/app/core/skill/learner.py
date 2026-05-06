@@ -5,6 +5,7 @@ Skill 自动提炼器
 
 import re
 import json
+import asyncio
 from datetime import datetime
 from pathlib import Path
 from typing import Optional
@@ -31,18 +32,19 @@ class SkillLearner:
     Skill 自动提炼器
 
     触发条件：
-    1. 任务完成质量高（quality > 0.8）
-    2. 存在工具调用
+    1. 任务完成质量高（quality > 0.95）
+    2. 至少 3 次工具调用（避免简单任务频繁生成 Skill）
     """
 
-    # 质量阈值
-    MIN_QUALITY_THRESHOLD = 0.8
-    # 最少工具调用次数
-    MIN_TOOL_CALLS = 1
+    # 质量阈值（提高门槛，避免每个任务都生成 Skill）
+    MIN_QUALITY_THRESHOLD = 0.95
+    # 最少工具调用次数（至少 3 次工具调用才值得提炼）
+    MIN_TOOL_CALLS = 3
 
     def __init__(self):
         self._mid = MidTermMemory()
         self._pending_tasks: list[TaskRecord] = []
+        self._save_lock = asyncio.Lock()
 
     def record_task(self, user_input: str, tool_calls: list[dict], final_response: str, quality_score: float = 0.9):
         """记录任务执行结果"""
@@ -179,33 +181,30 @@ class SkillLearner:
         return list(tags)[:10]
 
     def _save_skill(self, metadata: SkillMetadata, core_content: str):
-        """保存 Skill 到数据库"""
-        import asyncio
+        """保存 Skill 到数据库（启动后台任务）"""
         try:
-            # 检查是否已有运行中的事件循环
-            try:
-                loop = asyncio.get_running_loop()
-                # 在已有事件循环中，调度异步任务
-                loop.create_task(self._save_skill_async(metadata, core_content))
-            except RuntimeError:
-                # 没有运行中的事件循环，创建新的
-                asyncio.run(self._save_skill_async(metadata, core_content))
-        except Exception as e:
-            logger.error(f"保存 Skill 失败: {e}")
+            loop = asyncio.get_running_loop()
+            loop.create_task(self._save_skill_async(metadata, core_content))
+        except RuntimeError:
+            asyncio.create_task(self._save_skill_async(metadata, core_content))
 
     async def _save_skill_async(self, metadata: SkillMetadata, core_content: str):
-        """异步保存 Skill"""
-        try:
-            await self._mid.save_skill(
-                name=metadata.name,
-                description=metadata.description,
-                triggers=metadata.triggers,
-                content=core_content,
-                version=metadata.version,
-            )
-            logger.info(f"Skill 已保存到数据库: {metadata.name}")
-        except Exception as e:
-            logger.error(f"保存 Skill 失败: {e}")
+        """异步保存 Skill（带锁防止并发锁库）"""
+        if self._save_lock.locked():
+            logger.debug(f"Skill 保存被跳过（数据库忙）: {metadata.name}")
+            return
+        async with self._save_lock:
+            try:
+                await self._mid.save_skill(
+                    name=metadata.name,
+                    description=metadata.description,
+                    triggers=metadata.triggers,
+                    content=core_content,
+                    version=metadata.version,
+                )
+                logger.info(f"Skill 已保存到数据库: {metadata.name}")
+            except Exception as e:
+                logger.error(f"保存 Skill 失败: {e}")
 
 
 skill_learner = SkillLearner()

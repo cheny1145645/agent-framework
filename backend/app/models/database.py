@@ -21,6 +21,8 @@ class Conversation(Base):
     __tablename__ = "conversations"
     id = Column(Integer, primary_key=True)
     title = Column(String(255), default="新对话")
+    # P0: 添加 sessionKey 字段，前端需要用它标识会话
+    session_key = Column(String(64), unique=True, default=None)
     created_at = Column(DateTime, default=_utcnow)
     updated_at = Column(DateTime, default=_utcnow, onupdate=_utcnow)
 

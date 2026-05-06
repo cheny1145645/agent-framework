@@ -1,13 +1,13 @@
 from __future__ import annotations
 
 from pydantic import BaseModel, Field
-from typing import Optional
+from typing import Optional, Union
 from datetime import datetime
 
 
 class ChatRequest(BaseModel):
     message: str
-    conversation_id: Optional[str] = None  # 支持 UUID 字符串或整数
+    conversation_id: Optional[Union[int, str]] = None  # 支持整数或字符串
     stream: bool = True
 
 

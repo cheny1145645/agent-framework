@@ -32,14 +32,33 @@ from app.api.mcp_presets_api import router as mcp_presets_router
 from app.api.agent_templates_api import router as agent_templates_router
 from app.api.multimodal_api import router as multimodal_router
 
+# ==================== Windows 事件循环修复 ====================
+# uvloop 在 Windows 上不支持 subprocess，强制使用 Windows 原生事件循环
+import asyncio
+import platform
+if platform.system() == "Windows":
+    try:
+        asyncio.set_event_loop_policy(asyncio.WindowsProactorEventLoopPolicy())
+        logger.info("[启动] WindowsProactorEventLoopPolicy 已激活（subprocess 支持）")
+    except Exception as e:
+        logger.warning(f"[启动] 事件循环策略设置失败: {e}")
+
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # 启动
-    logger.info("OmniAgent 启动中...")
+    logger.info("=" * 50)
+    logger.info("🚀 OmniAgent 启动中...")
+    logger.info("=" * 50)
+    
+    # 创建日志目录
+    logs_dir = os.path.join(os.path.dirname(__file__), "..", "logs")
+    os.makedirs(logs_dir, exist_ok=True)
+    logger.info(f"📁 日志目录: {logs_dir}")
+    
     await init_db()
-    logger.info(f"数据库初始化完成: {settings.DATA_DIR}")
-    logger.info(f"LLM 配置: {settings.LLM_BASE_URL} / {settings.LLM_MODEL}")
+    logger.info(f"✅ 数据库初始化完成: {settings.DATA_DIR}")
+    logger.info(f"🤖 LLM 配置: {settings.LLM_BASE_URL} / {settings.LLM_MODEL}")
     # 注册 HitL Hook
     from app.core.hitl import register_hitl
     register_hitl()
@@ -47,6 +66,13 @@ async def lifespan(app: FastAPI):
     await load_saved_servers()
     # 启动任务调度器
     start_scheduler()
+    # 自动加载 skills 目录
+    try:
+        from app.api.skills import load_skills_directory
+        result = await load_skills_directory()
+        logger.info(f"Skills 目录加载完成: 新增 {result.get('loaded', 0)} 个，跳过 {result.get('skipped', 0)} 个已存在")
+    except Exception as e:
+        logger.warning(f"Skills 目录加载失败: {e}")
     yield
     # 关闭
     stop_scheduler()
@@ -60,10 +86,16 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-# CORS
+# CORS — allow_origins=["*"] + allow_credentials=True 是非法组合，浏览器会报错
+# 明确列出允许的 origins；生产环境建议从环境变量读取
+ALLOWED_ORIGINS = os.getenv(
+    "ALLOWED_ORIGINS",
+    "http://localhost:3000,http://localhost:5173,http://127.0.0.1:5173,http://127.0.0.1:3000"
+).split(",")
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=ALLOWED_ORIGINS,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -90,19 +122,48 @@ app.include_router(multimodal_router, prefix="/api")
 from app.core.trace import create_trace_api
 app.include_router(create_trace_api(), prefix="/api")
 
-# 静态文件 — CDN 前端（直接用浏览器打开，无需 npm）
+# 静态文件 — Vue 前端 dist 目录（直接用浏览器打开，无需 npm）
 # __file__ = E:\agent-framework\backend\app\main.py
 # parent = E:\agent-framework\backend
 # grandparent = E:\agent-framework
-frontend_path = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(__file__))), "ui-preview.html")
-if os.path.exists(frontend_path):
+# dist 目录 = E:\agent-framework\frontend\dist
+import mimetypes
+
+frontend_dist_path = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.dirname(__file__))),
+    "frontend", "dist"
+)
+
+if os.path.exists(frontend_dist_path):
+    # 挂载静态文件目录
+    from fastapi.staticfiles import StaticFiles
+    app.mount("/assets", StaticFiles(directory=os.path.join(frontend_dist_path, "assets")), name="assets")
+    
     @app.get("/")
     async def serve_frontend():
-        return FileResponse(frontend_path, media_type="text/html")
+        return FileResponse(os.path.join(frontend_dist_path, "index.html"), media_type="text/html")
 
     @app.get("/ui")
     async def serve_ui():
-        return FileResponse(frontend_path, media_type="text/html")
+        return FileResponse(os.path.join(frontend_dist_path, "index.html"), media_type="text/html")
+else:
+    # dist 不存在时降级到 ui-preview.html
+    logger.warning(f"前端 dist 目录不存在: {frontend_dist_path}")
+    frontend_path = os.path.join(
+        os.path.dirname(os.path.dirname(os.path.dirname(__file__))),
+        "ui-preview.html"
+    )
+    if os.path.exists(frontend_path):
+        @app.get("/")
+        async def serve_frontend():
+            return FileResponse(frontend_path, media_type="text/html")
+
+        @app.get("/ui")
+        async def serve_ui():
+            return FileResponse(frontend_path, media_type="text/html")
+
+# 导入 HTTPException（上面用到了）
+from fastapi import HTTPException
 
 
 @app.get("/api")
@@ -120,14 +181,17 @@ async def health():
     return {"status": "healthy"}
 
 
+# 别名：/api/health 与所有其他 API 保持一致
+@app.get("/api/health")
+async def health_api():
+    return {"status": "healthy"}
+
+
 # ===================== WebSocket Gateway =====================
 
-@app.websocket("/ws")
-async def websocket_gateway(websocket: WebSocket):
-    """
-    简化的 WebSocket Gateway 端点
-    支持基本的 connect/disconnect/ping 协议
-    """
+
+async def _ws_gateway_handler(websocket: WebSocket):
+    """WebSocket Gateway 核心处理逻辑（供 /gateway 和 /ws 共用）"""
     await websocket.accept()
     logger.info("WebSocket 客户端连接")
 
@@ -139,22 +203,15 @@ async def websocket_gateway(websocket: WebSocket):
                 frame_type = frame.get("type", "")
 
                 if frame_type == "connect":
-                    # 连接握手
                     await websocket.send_json({
                         "type": "hello-ok",
                         "protocol": 1,
-                        "server": {
-                            "version": "0.1.0",
-                            "uptimeMs": 0,
-                        },
+                        "server": {"version": "0.1.0", "uptimeMs": 0},
                         "features": {
-                            "methods": ["ping", "chat.send", "chat.history"],
+                            "methods": ["ping", "chat.send", "chat.history", "chat.abort", "tools.list", "tools.invoke"],
                             "events": ["message", "typing", "session.updated"],
                         },
-                        "snapshot": {
-                            "sessionsCount": 0,
-                            "uptimeMs": 0,
-                        }
+                        "snapshot": {"sessionsCount": 0, "uptimeMs": 0}
                     })
                     logger.info("Gateway handshake 完成")
 
@@ -162,7 +219,6 @@ async def websocket_gateway(websocket: WebSocket):
                     await websocket.send_json({"type": "pong"})
 
                 elif frame_type == "req":
-                    # 请求处理
                     method = frame.get("method", "")
                     req_id = frame.get("id")
                     params = frame.get("params", {})
@@ -171,14 +227,21 @@ async def websocket_gateway(websocket: WebSocket):
                         await websocket.send_json({"type": "res", "id": req_id, "ok": True, "result": {}})
 
                     elif method == "chat.send":
-                        # 通过 HTTP API 转发（避免在 WS 内阻塞）
                         from app.api.chat import chat
+                        from app.core.memory.mid import MidTermMemory
                         try:
+                            mid = MidTermMemory()
+                            session_key = params.get("sessionKey")
+                            # P0-2: 前端传sessionKey(UUID)，需转为int conv_id
+                            conv_id = None
+                            if session_key:
+                                conv = await mid.get_conversation_by_session_key(session_key)
+                                if conv:
+                                    conv_id = conv.id
                             result = await chat(
                                 ChatRequest(
                                     message=params.get("message", ""),
-                                    conversation_id=params.get("conversation_id"),
-                                    stream=False,
+                                    conversation_id=conv_id,
                                 )
                             )
                             await websocket.send_json({
@@ -195,10 +258,10 @@ async def websocket_gateway(websocket: WebSocket):
                         try:
                             from app.core.memory.mid import MidTermMemory
                             mid = MidTermMemory()
-                            conv_id = params.get("conversation_id")
-                            if conv_id:
-                                conv = await mid.get_conversation(int(conv_id))
-                                msgs = await mid.get_conversation_messages(int(conv_id)) if conv else []
+                            session_key = params.get("sessionKey")  # 前端传sessionKey(UUID字符串)
+                            if session_key:
+                                conv = await mid.get_conversation_by_session_key(session_key)
+                                msgs = await mid.get_conversation_messages(conv.id) if conv else []
                             else:
                                 msgs = []
                             await websocket.send_json({
@@ -211,33 +274,86 @@ async def websocket_gateway(websocket: WebSocket):
                                 "error": {"code": "HISTORY_ERROR", "message": str(e)}
                             })
 
+                    elif method == "chat.abort":
+                        from app.api.chat import set_abort_flag_by_conv_id
+                        from app.core.memory.mid import MidTermMemory
+                        session_key = str(params.get("sessionKey", ""))
+                        mid = MidTermMemory()
+                        conv = await mid.get_conversation_by_session_key(session_key)
+                        if conv and set_abort_flag_by_conv_id(conv.id):
+                            await websocket.send_json({
+                                "type": "res", "id": req_id, "ok": True,
+                                "result": {"status": "aborting"}
+                            })
+                        else:
+                            await websocket.send_json({
+                                "type": "res", "id": req_id, "ok": False,
+                                "error": {"code": "ABORT_FAILED", "message": "会话不存在或已结束"}
+                            })
+
+                    elif method == "tools.list":
+                        try:
+                            from app.core.tools.registry import tool_registry
+                            tools_list = tool_registry.list_tools()
+                            await websocket.send_json({
+                                "type": "res", "id": req_id, "ok": True,
+                                "result": {"tools": tools_list}
+                            })
+                        except Exception as e:
+                            await websocket.send_json({
+                                "type": "res", "id": req_id, "ok": False,
+                                "error": {"code": "TOOLS_LIST_ERROR", "message": str(e)}
+                            })
+
+                    elif method == "tools.invoke":
+                        try:
+                            from app.core.tools.registry import tool_registry
+                            name = params.get("name", "")
+                            args = params.get("arguments", {})
+                            tool = tool_registry.get(name)
+                            if not tool:
+                                await websocket.send_json({
+                                    "type": "res", "id": req_id, "ok": False,
+                                    "error": {"code": "TOOL_NOT_FOUND", "message": f"工具不存在: {name}"}
+                                })
+                            else:
+                                result = await tool.run(**args)
+                                await websocket.send_json({
+                                    "type": "res", "id": req_id, "ok": True,
+                                    "result": {"output": result.output, "success": result.success}
+                                })
+                        except Exception as e:
+                            await websocket.send_json({
+                                "type": "res", "id": req_id, "ok": False,
+                                "error": {"code": "TOOL_INVOKE_ERROR", "message": str(e)}
+                            })
+
                     else:
                         await websocket.send_json({
-                            "type": "res",
-                            "id": req_id,
-                            "ok": False,
-                            "error": {
-                                "code": "METHOD_NOT_FOUND",
-                                "message": f"方法 '{method}' 暂未实现，请使用 HTTP API",
-                            }
+                            "type": "res", "id": req_id, "ok": False,
+                            "error": {"code": "METHOD_NOT_FOUND",
+                                      "message": f"方法 '{method}' 暂未实现，请使用 HTTP API"}
                         })
 
                 else:
                     await websocket.send_json({
-                        "type": "res",
-                        "id": frame.get("id", ""),
-                        "ok": False,
-                        "error": {
-                            "code": "UNKNOWN_FRAME",
-                            "message": f"未知帧类型: {frame_type}",
-                        }
+                        "type": "res", "id": frame.get("id", ""), "ok": False,
+                        "error": {"code": "UNKNOWN_FRAME", "message": f"未知帧类型: {frame_type}"}
                     })
             except json.JSONDecodeError:
-                await websocket.send_json({
-                    "type": "error",
-                    "message": "Invalid JSON"
-                })
+                await websocket.send_json({"type": "error", "message": "Invalid JSON"})
     except WebSocketDisconnect:
         logger.info("WebSocket 客户端断开")
     except Exception as e:
         logger.error(f"WebSocket 错误: {e}")
+
+
+@app.websocket("/ws")
+async def websocket_ws(websocket: WebSocket):
+    await _ws_gateway_handler(websocket)
+
+
+@app.websocket("/gateway")
+async def websocket_gateway(websocket: WebSocket):
+    """/gateway 与 /ws 共用同一处理逻辑（兼容前端默认配置）"""
+    await _ws_gateway_handler(websocket)

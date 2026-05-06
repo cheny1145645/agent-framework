@@ -3,6 +3,8 @@
 """
 from __future__ import annotations
 
+from typing import Optional
+
 from app.core.tools import BaseTool
 from app.core.tools.file_tool import FileReadTool, FileWriteTool
 from app.core.tools.bash_tool import BashTool
@@ -93,7 +95,7 @@ class ToolRegistry:
         for tool in all_tools:
             self._tools[tool.name] = tool
 
-    def get(self, name: str) -> BaseTool | None:
+    def get(self, name: str) -> Optional[BaseTool]:
         return self._tools.get(name)
 
     def list_tools(self) -> list[dict]:

@@ -409,8 +409,12 @@ def get_llm_client(
     api_key = api_key or settings.LLM_API_KEY
     timeout = timeout or settings.LLM_TIMEOUT
 
-    # 检测是否使用火山方舟 API
-    if "volces.com" in base_url or model.startswith("ep-"):
+    # 检测 API 版本以选择客户端类型
+    # /v3/ 使用 Responses API（ArkResponsesClient）
+    # /v1/ 使用 Chat Completions API（OpenAIClient，支持 Function Calling）
+    use_responses_api = ("volces.com" in base_url and "/v3" in base_url) or (model.startswith("ep-") and "/v1" not in base_url)
+
+    if use_responses_api:
         if not isinstance(_llm_client, ArkResponsesClient):
             logger.info(f"使用火山方舟 Responses API: {base_url}, 模型: {model}")
             _llm_client = ArkResponsesClient(
@@ -421,6 +425,7 @@ def get_llm_client(
             )
     else:
         if not isinstance(_llm_client, OpenAIClient):
+            logger.info(f"使用 OpenAI 兼容 API: {base_url}, 模型: {model}")
             _llm_client = OpenAIClient(
                 base_url=base_url,
                 model=model,

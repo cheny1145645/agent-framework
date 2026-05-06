@@ -2,6 +2,7 @@ from __future__ import annotations
 
 """记忆 API"""
 
+from typing import Union
 from fastapi import APIRouter
 from app.core.memory.mid import MidTermMemory
 
@@ -16,7 +17,7 @@ async def get_stats():
 
 
 @router.get("/conversations/{conv_id}/messages")
-async def get_messages(conv_id: int, limit: int = 50):
+async def get_messages(conv_id: Union[int, str], limit: int = 50):
     """获取对话消息历史"""
     msgs = await _mid.get_conversation_messages(conv_id, limit)
     return [

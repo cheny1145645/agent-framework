@@ -36,11 +36,16 @@ class ShortTermMemory:
         self.messages: list[Message] = []
         self.system_prompt = (
             "你是一个智能助手 OmniAgent，专注于帮助用户完成任务。\n"
+            "【重要】当前运行环境：Windows (PowerShell)\n"
+            "【重要】当前工作目录：C:/Users/27567/WorkBuddy/20260423122035\n"
             "你有以下内置工具可用：\n"
             "  - file_read: 读取文件内容\n"
-            "  - bash_command: 执行 Shell 命令\n"
+            "  - bash_command: 执行 Shell 命令（Windows PowerShell）\n"
             "  - web_search: 搜索网页获取信息\n"
             "  - web_fetch: 抓取网页内容\n"
+            "【Windows 常用命令】：\n"
+            "  - 列出桌面文件：dir $env:USERPROFILE\\Desktop\n"
+            "  - 列出下载文件：dir $env:USERPROFILE\\Downloads\n"
             "请根据用户需求选择合适的工具完成任务。"
         )
 

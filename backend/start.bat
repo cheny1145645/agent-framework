@@ -3,75 +3,56 @@ chcp 65001 >nul
 cls
 setlocal enabledelayedexpansion
 echo ========================================
-echo   OmniAgent ä¸€é”®å¯åŠ¨
+echo   OmniAgent Ò»¼üÆô¶¯
 echo ========================================
 echo.
 
 set ROOT=%~dp0
 cd /d "%ROOT%"
 
-REM === æŸ¥æ‰¾å¯ç”¨ Python ===
-set PY=
-for %%p in ("D:\ai\1\python.exe" "D:\000\python.exe" "C:\Users\27567\AppData\Local\Programs\Python\Python39\python.exe" python python3) do (
-    if not defined PY (
-        %%~fp --version >nul 2>&1
-        if !errorlevel! equ 0 (
-            set "PY=%%~fp"
-            echo [OK] Python: %%~fp
-        )
+REM === ¼ì²é venv ===
+if not exist "venv\Scripts\python.exe" (
+    echo [INFO] ´´½¨ĞéÄâ»·¾³...
+    C:\Users\27567\AppData\Local\Programs\Python\Python39\python.exe -m venv --copies venv
+    C:\Users\27567\AppData\Local\Programs\Python\Python39\python.exe -m pip install --target=venv\Lib\site-packages -r requirements.txt -i https://pypi.tuna.tsinghua.edu.cn/simple --only-binary=:all:
+    if errorlevel 1 (
+        echo [WARN] °²×°ÓĞè¦´Ã¾¯¸æ£¬¼ÌĞø...
     )
 )
 
-if not defined PY (
-    echo [ERROR] æœªæ‰¾åˆ° Python 3.9+ï¼Œè¯·å…ˆå®‰è£…
+REM === Ç¿ÖÆ Python39 ÔÚ PATH ×îÇ°Ãæ£¨·ÀÖ¹ D:\ai\1 µÈËğ»µ»·¾³¸ÉÈÅ×Ó½ø³Ì£©===
+set "PATH=%ROOT%venv\Scripts;%PATH%"
+
+REM === ÑéÖ¤ Python ===
+python --version
+echo.
+
+REM === ÑéÖ¤ºó¶Ëµ¼Èë ===
+echo [INFO] ÑéÖ¤ºó¶Ëµ¼Èë...
+python -c "from app.main import app; print('[OK] backend import OK')"
+if errorlevel 1 (
+    echo [ERROR] ºó¶Ëµ¼ÈëÊ§°Ü
     pause
     exit /b 1
 )
 
-%PY% --version
+REM === Æô¶¯ºó¶Ë£¨´øÈÈÖØÔØ£©===
+echo [INFO] Æô¶¯ºó¶Ë...
+start "OmniAgent-Backend" cmd /k "title OmniAgent-Backend && set "PATH=%ROOT%venv\Scripts;%%PATH%%" && cd /d %ROOT% && python -m uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload"
 
-REM === é‡å»ºè™šæ‹Ÿç¯å¢ƒ ===
-echo.
-echo [INFO] é‡å»ºè™šæ‹Ÿç¯å¢ƒ...
-if exist "venv" rmdir /s /q venv
-%PY% -m venv venv
-
-REM === å®‰è£…ä¾èµ– ===
-echo.
-echo [INFO] å®‰è£…ä¾èµ–ï¼ˆæ¸…åé•œåƒï¼Œä»…äºŒè¿›åˆ¶åŒ…ï¼‰...
-call venv\Scripts\pip install --quiet -r requirements.txt -i https://pypi.tuna.tsinghua.edu.cn/simple --only-binary=:all:
-if errorlevel 1 (
-    echo [WARN] å®‰è£…æœ‰è­¦å‘Šï¼Œç»§ç»­...
-)
-
-REM === éªŒè¯åç«¯èƒ½å¯åŠ¨ ===
-echo.
-echo [INFO] éªŒè¯åç«¯å¯¼å…¥...
-call venv\Scripts\python -c "from app.main import app; print('[OK] backend import OK')"
-if errorlevel 1 (
-    echo [ERROR] åç«¯å¯¼å…¥å¤±è´¥
-    pause
-    exit /b 1
-)
-
-REM === å¯åŠ¨åç«¯ ===
-echo.
-echo [INFO] å¯åŠ¨åç«¯...
-start "OmniAgent-Backend" cmd /k "title OmniAgent-Backend && cd /d %ROOT% && venv\Scripts\python -m uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload"
-
-REM === å¯åŠ¨å‰ç«¯ ===
+REM === Æô¶¯Ç°¶Ë ===
 if exist "..\frontend\package.json" (
-    echo [INFO] å¯åŠ¨å‰ç«¯...
+    echo [INFO] Æô¶¯Ç°¶Ë...
     start "OmniAgent-Frontend" cmd /k "title OmniAgent-Frontend && cd /d %ROOT%..\frontend && npm run dev"
 ) else (
-    echo [WARN] æœªæ‰¾åˆ°å‰ç«¯ç›®å½•
+    echo [WARN] Î´ÕÒµ½Ç°¶ËÄ¿Â¼
 )
 
 echo.
 echo ========================================
-echo   å¯åŠ¨å®Œæˆ
-echo   åç«¯: http://localhost:8000
-echo   å‰ç«¯: http://localhost:5173
+echo   Æô¶¯Íê³É
+echo   ºó¶Ë: http://localhost:8000
+echo   Ç°¶Ë: http://localhost:5173
 echo ========================================
 start http://localhost:8000
 endlocal

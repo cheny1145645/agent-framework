@@ -52,5 +52,13 @@ Thumbs.db
 .coverage
 htmlcov/
 
+# Test & temp files
+backend/test_*.py
+backend/simple_log.txt
+backend/start_log.txt
+backend/test_result.txt
+backend/find_python.py
+
 # Build artifacts
 *.pyc
+__pycache__/

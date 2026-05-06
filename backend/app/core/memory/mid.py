@@ -5,6 +5,7 @@ from __future__ import annotations
 存储对话历史、工具调用记录、用户偏好
 """
 
+import secrets
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 from sqlalchemy import select, func, delete
@@ -13,13 +14,22 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.database import Conversation, Message, ToolCall, Skill, async_session
 
 
+def _generate_session_key() -> str:
+    """生成随机的 sessionKey"""
+    return secrets.token_urlsafe(32)[:48]  # 48字符长度
+
+
 class MidTermMemory:
     """中期记忆：与 SQLite 数据库交互"""
 
     # --- Conversation ---
     async def create_conversation(self, title: str = None) -> Conversation:
         async with async_session() as db:
-            conv = Conversation(title=title or "新对话")
+            # P0: 生成 sessionKey
+            conv = Conversation(
+                title=title or "新对话",
+                session_key=_generate_session_key()
+            )
             db.add(conv)
             await db.commit()
             await db.refresh(conv)
@@ -30,12 +40,38 @@ class MidTermMemory:
             result = await db.execute(select(Conversation).where(Conversation.id == conv_id))
             return result.scalar_one_or_none()
 
+    async def get_conversation_by_session_key(self, session_key: str) -> Optional[Conversation]:
+        """通过 session_key（UUID字符串）查找会话"""
+        async with async_session() as db:
+            result = await db.execute(
+                select(Conversation).where(Conversation.session_key == session_key)
+            )
+            return result.scalar_one_or_none()
+
     async def list_conversations(self, limit: int = 50) -> list[Conversation]:
         async with async_session() as db:
             result = await db.execute(
                 select(Conversation).order_by(Conversation.updated_at.desc()).limit(limit)
             )
             return list(result.scalars().all())
+
+    async def delete_conversation(self, conv_id: int) -> bool:
+        """删除对话及其所有消息"""
+        async with async_session() as db:
+            # 先删除该对话的所有消息
+            await db.execute(
+                delete(Message).where(Message.conversation_id == conv_id)
+            )
+            # 再删除对话本身
+            result = await db.execute(
+                select(Conversation).where(Conversation.id == conv_id)
+            )
+            conv = result.scalar_one_or_none()
+            if conv:
+                await db.delete(conv)
+                await db.commit()
+                return True
+            return False
 
     async def update_conversation_title(self, conv_id: int, title: str) -> None:
         async with async_session() as db:

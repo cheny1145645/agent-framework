@@ -258,8 +258,22 @@ def create_logging_hook() -> Hook:
     async def log_tool(ctx: HookContext) -> HookContext:
         """记录工具调用"""
         if ctx.event == HookEvent.POST_TOOL_USE:
-            status = "成功" if ctx.tool_result and ctx.tool_result.get("success") else "失败"
-            logger.info(f"[Hook] 工具调用: {ctx.tool_name} - {status}")
+            if ctx.tool_result:
+                # tool_result 可能是 ToolResult dataclass 或 dict
+                if hasattr(ctx.tool_result, 'success'):
+                    ok = ctx.tool_result.success
+                    err = getattr(ctx.tool_result, 'error', '') or ''
+                elif isinstance(ctx.tool_result, dict):
+                    ok = ctx.tool_result.get("success", False)
+                    err = ctx.tool_result.get("error", '') or ''
+                else:
+                    ok = False
+                    err = str(ctx.tool_result)
+                status = "成功" if ok else "失败"
+                if err:
+                    logger.info(f"[Hook] 工具调用: {ctx.tool_name} - {status} | {err}")
+                else:
+                    logger.info(f"[Hook] 工具调用: {ctx.tool_name} - {status}")
 
         if ctx.event == HookEvent.ERROR:
             logger.error(f"[Hook] 错误: {ctx.error}")

@@ -615,10 +615,24 @@ class AgentCore:
                     tool_name = tc["name"]
                     arguments = tc["arguments"]
                     tool_call_id = tc["id"]
+                    # 生成前端兼容的 toolCallId
+                    import uuid
+                    tool_call_id_client = str(uuid.uuid4())
 
                     # P1-1: Trace 工具调用
                     if trace_id:
                         trace_collector.tool_call(trace_id, tool_name, arguments)
+
+                    # 发送 start 阶段事件
+                    yield {
+                        "type": "tool_call",
+                        "data": {
+                            "toolCallId": tool_call_id_client,
+                            "name": tool_name,
+                            "phase": "start",
+                            "args": arguments,
+                        },
+                    }
 
                     # C-1 修复：透传 blocked_tools，过滤子 Agent 禁止调用的工具
                     tool_result = await self._execute_tool(tool_name, arguments, blocked_tools=blocked_tools)
@@ -639,13 +653,15 @@ class AgentCore:
                     }
                     tool_calls.append(tool_call_entry)
 
+                    # 发送 result 阶段事件
                     yield {
                         "type": "tool_call",
                         "data": {
+                            "toolCallId": tool_call_id_client,
                             "name": tool_name,
-                            "arguments": arguments,
-                            "result": tool_result["output"] if tool_result["success"] else None,
-                            "error": tool_result["error"] if not tool_result["success"] else None,
+                            "phase": "result",
+                            "result": tool_result.get("output") if tool_result["success"] else None,
+                            "error": tool_result.get("error") if not tool_result["success"] else None,
                             "success": tool_result["success"],
                             "duration_ms": tool_result.get("duration_ms", 0),
                         },
@@ -711,8 +727,7 @@ class AgentCore:
         # P1-1: 结束 Trace
         if trace_id:
             trace_collector.done(trace_id, (time.perf_counter() - stream_start) * 1000)
-
-        yield {"type": "done", "data": {"tool_calls": tool_calls}}
+        # 注意：_stream_llm 结束时已 yield done，此处不再重复 yield
 
 
 # 全局单例
